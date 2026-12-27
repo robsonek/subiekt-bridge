@@ -28,15 +28,18 @@ Spinanie zaimportowanych z wyciągu operacji bankowych z fakturami (`/invoices/{
   otwartego → `ALREADY_SETTLED`; brak dopasowania kontrahenta → `BANK_OPERATION_CONTRACTOR_MISMATCH` (łapie też
   kartę/raty: rozrachunek na centrum autoryzacji, przelew z innego kontrahenta). Zweryfikowane na prod 2026-06
   (8816 FZ = zawsze 1 wiersz; 13763 FS = 2 wiersze {wyzerowany + otwarty}).
-- **Typ dokumentu przez `SuDokument.Typ`** (= `dok_Typ`), NIE prefiks numeru (symbol bywa „FH"): **1=FZ, 2=FS**
-  obsługiwane; korekty (5=KFZ, 6=KFS) i inne → `UNSUPPORTED_DOCUMENT_TYPE` (korekty mają 2 wiersze z RÓŻNYMI
-  kontrahentami → niejednoznaczne, świadomie poza zakresem).
+- **Typ dokumentu przez `SuDokument.Typ`** (= `dok_Typ`), NIE prefiks numeru (symbol bywa „FH"). Lista i kierunki = `SettlementRules`:
+  **1=FZ i 6=KFS → BW (20) + zobowiązanie (40), 2=FS i 4=RS → BP (19) + należność (39)**; 5=KFZ i inne → `UNSUPPORTED_DOCUMENT_TYPE`.
+  KFS (od v0.25.0) ma zwykle 2 wiersze typu 40, ale otwarty jest tylko wiersz płatnika — wybór po otwartej kwocie i kontrahencie operacji
+  jest jednoznaczny (zweryfikowane na prod 2026-12: brak dokumentów z dwoma otwartymi wierszami na tym samym kontrahencie; RS zawsze 1 wiersz).
+- **Guard kierunku** (od v0.25.0): `HasFinanceRow(bankOp, BankOperationTypeFor(typ))` → `UNSUPPORTED_BANK_OPERATION_TYPE`; typ wybranego
+  rozrachunku `HasFinanceRow(target, ReceivableTypeFor(typ))` → `SETTLEMENT_NOT_SUPPORTED`. Oba przed zapisem, po kolumnie `nzf_Typ`.
 - **`FinRozliczenie.PodajDokument`** (NIE `PodajFinDokument`). `Usun` rozkojarza rozrachunek/spłatę,
   NIE kasuje dokumentów — potem `Zapisz` na rozrachunku.
 - **Bank-operations: filtruj po kolumnie DB `nzf_Typ`** (19=BP/20=BW) w stringu `OtworzKolekcje`,
   NIE po `FinDokument.Typ` (atrybut COM ≠ DB od v1.17).
 
-- **`bank_operation_subiekt_id` musi być BP/BW** — guard `nzf_Typ IN (19,20)` przez `OtworzKolekcje("nzf_Id=…")`
+- **`bank_operation_subiekt_id` musi być BP/BW** (od v0.25.0: we właściwym kierunku) — guard po `nzf_Typ` przez `OtworzKolekcje("nzf_Id=…")`
   → inaczej `422 UNSUPPORTED_BANK_OPERATION_TYPE`. Bez tego KP/KW albo inny rozrachunek tego samego kontrahenta
   przechodził wszystkie guardy i `Rozlicz` je spinał.
 - **`GET settlements` agreguje `settlements` ze WSZYSTKICH wierszy** rozrachunku; nagłówek z otwartego (max

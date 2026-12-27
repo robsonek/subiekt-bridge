@@ -2670,7 +2670,7 @@ public sealed class RealSferaSession : ISferaSession
         dynamic? bankOp = null;
         try
         {
-            // 1. Dokument: istnienie + typ. SuDokument.Typ (= dok_Typ): 1=FZ, 2=FS; korekty (5/6) i inne -> odrzuc.
+            // 1. Dokument: istnienie + typ. SuDokument.Typ (= dok_Typ): lista i kierunki w SettlementRules; KFZ i inne -> odrzuc.
             try { dok = Session.SuDokumentyManager.WczytajDokument(documentSubiektId); }
             catch (Exception ex)
             {
@@ -2679,10 +2679,10 @@ public sealed class RealSferaSession : ISferaSession
             }
             if (dok is null) throw new SettlementException(SettlementError.DocumentNotFound, $"Dokument {documentSubiektId} nie istnieje");
             long docType = TryReadInt64((object)dok, "Typ") ?? -1;
-            if (docType != 1 && docType != 2)
+            if (!SettlementRules.IsSupportedDocument(docType))
             {
                 throw new SettlementException(SettlementError.UnsupportedDocumentType,
-                    $"Rozliczenia obsluguja tylko FS (Typ=2) i FZ (Typ=1). Dokument {documentSubiektId} ma Typ={docType} (np. korekta) - nieobslugiwany.");
+                    $"Rozliczenia obsluguja tylko FZ (Typ=1), FS (Typ=2), RS (Typ=4) i KFS (Typ=6). Dokument {documentSubiektId} ma Typ={docType} - nieobslugiwany.");
             }
 
             // 2. Wczytaj ISTNIEJACA operacje bankowa (zaimportowany przelew) po nzf_Id - potrzebny kontrahent + saldo.
@@ -2700,10 +2700,12 @@ public sealed class RealSferaSession : ISferaSession
             // Guard typu: bank_operation_subiekt_id to nzf_Id - bez tego KP/KW, splata albo INNY rozrachunek tego
             // samego kontrahenta przechodzil wszystkie guardy i Rozlicz je spinal. Typ po kolumnie DB nzf_Typ
             // (19=BP, 20=BW) w filtrze OtworzKolekcje - jak /bank-operations (COM Typ != DB od GT 1.17).
-            if (!IsBankOperationRow(req.BankOperationSubiektId))
+            // Kierunek wynika z dokumentu: FS/RS tylko z wplata BP, FZ/KFS tylko z wyplata BW.
+            int bankOperationType = SettlementRules.BankOperationTypeFor(docType);
+            if (!HasFinanceRow(req.BankOperationSubiektId, bankOperationType))
             {
                 throw new SettlementException(SettlementError.UnsupportedBankOperationType,
-                    $"nz__Finanse {req.BankOperationSubiektId} nie jest operacja bankowa BP/BW (nzf_Typ 19/20) - rozliczac mozna tylko z przelewem z wyciagu (bank_operation_subiekt_id z /bank-operations lub /book).");
+                    $"nz__Finanse {req.BankOperationSubiektId} nie jest operacja bankowa wlasciwa dla dokumentu Typ={docType} (oczekiwany nzf_Typ={bankOperationType}: 19=wplata BP, 20=wyplata BW) - rozliczac mozna tylko z przelewem z wyciagu w tym kierunku (bank_operation_subiekt_id z /bank-operations lub /book).");
             }
             long? bankKontrahent = TryReadInt64((object)bankOp, "ObiektPowiazanyId");
             decimal bankRemaining = TryReadDecimal((object)bankOp, "WartoscBiezaca") ?? 0m;
@@ -2753,19 +2755,7 @@ public sealed class RealSferaSession : ISferaSession
                     $"Operacja bankowa {req.BankOperationSubiektId} ma dostepne saldo {bankRemaining:F2} < amount {amount:F2} (operacja czesciowo/calkowicie skonsumowana).");
             }
 
-            var openRozr = rozrachunki.Where(r => r.Remaining > 0.005m).ToList();
-            if (openRozr.Count == 0)
-            {
-                throw new SettlementException(SettlementError.AlreadySettled,
-                    $"Rozrachunki dokumentu {documentSubiektId} sa juz rozliczone (brak otwartej kwoty) - dokument nie wymaga recznego rozliczenia (gotowka/auto?).");
-            }
-            var matchingRozr = openRozr.Where(r => bankKontrahent.HasValue && r.Contractor == bankKontrahent.Value).ToList();
-            if (matchingRozr.Count == 0)
-            {
-                throw new SettlementException(SettlementError.BankOperationContractorMismatch,
-                    $"Zaden otwarty rozrachunek dokumentu {documentSubiektId} nie jest na kontrahencie operacji bankowej {req.BankOperationSubiektId} (kontrahent={bankKontrahent}) - mozliwa platnosc karta/ratami (rozrachunek na centrum) lub zly przelew.");
-            }
-            var target = matchingRozr.FirstOrDefault(r => r.Remaining + 0.005m >= amount, matchingRozr[0]);
+            var target = SettlementRules.SelectRow(rozrachunki, bankKontrahent, amount, documentSubiektId, req.BankOperationSubiektId);
 
             // 4. GUARD waluty (MVP=PLN).
             if (!string.IsNullOrEmpty(target.Currency) && !string.Equals(target.Currency, "PLN", StringComparison.OrdinalIgnoreCase))
@@ -2778,6 +2768,14 @@ public sealed class RealSferaSession : ISferaSession
             {
                 throw new SettlementException(SettlementError.AmountExceedsRemaining,
                     $"amount {amount:F2} > pozostalo {target.Remaining:F2}", details: new { remaining = target.Remaining, requested = amount });
+            }
+
+            // Typ rozrachunku zgodny z kierunkiem dokumentu (nzf_Typ 39 naleznosc / 40 zobowiazanie) - fail-closed, przed zapisem.
+            int receivableType = SettlementRules.ReceivableTypeFor(docType);
+            if (!HasFinanceRow(target.Id, receivableType))
+            {
+                throw new SettlementException(SettlementError.SettlementNotSupported,
+                    $"Rozrachunek {target.Id} dokumentu {documentSubiektId} (Typ={docType}) nie ma oczekiwanego nzf_Typ={receivableType} - rozlicz recznie w Subiekcie.");
             }
 
             long rozrachunekId = target.Id;
@@ -2930,9 +2928,9 @@ public sealed class RealSferaSession : ISferaSession
     /// FS marketplace ma zwykle 2 rozrachunki typ=39 (wyzerowany kupujacy + otwarty platnik); FZ zawsze 1
     /// (typ=40). Zwraca (id, pozostalo, kontrahent, waluta) per wiersz - wybor wlasciwego robi wolajacy.
     /// </summary>
-    private List<(long Id, decimal Remaining, long? Contractor, string? Currency)> DiscoverRozrachunki(long documentSubiektId)
+    private List<SettlementRow> DiscoverRozrachunki(long documentSubiektId)
     {
-        var rows = new List<(long Id, decimal Remaining, long? Contractor, string? Currency)>();
+        var rows = new List<SettlementRow>();
         dynamic? col = null;
         try
         {
@@ -2941,7 +2939,7 @@ public sealed class RealSferaSession : ISferaSession
             {
                 try
                 {
-                    rows.Add((
+                    rows.Add(new SettlementRow(
                         ToInt64(r.Identyfikator),
                         TryReadDecimal((object)r, "WartoscBiezaca") ?? 0m,
                         TryReadInt64((object)r, "ObiektPowiazanyId"),
@@ -4479,14 +4477,20 @@ public sealed class RealSferaSession : ISferaSession
         return raw is null || raw is DBNull ? null : Convert.ToInt64(raw);
     }
 
-    /// <summary>Czy wiersz nz__Finanse o tym id to operacja bankowa (nzf_Typ 19=BP / 20=BW) - filtr po kolumnie DB.</summary>
-    private bool IsBankOperationRow(long nzfId)
+    /// <summary>Czy wiersz nz__Finanse o tym id ma podany nzf_Typ (19=BP, 20=BW, 39=naleznosc, 40=zobowiazanie) - filtr po kolumnie DB.
+    /// Awaria odczytu = ScanFailed (502, ponawialne: oba wywolania sa PRZED zapisem), nigdy "brak wiersza".</summary>
+    private bool HasFinanceRow(long nzfId, int nzfTyp)
     {
         dynamic? col = null;
         try
         {
-            col = Session.FinManager.OtworzKolekcje($"nzf_Id={nzfId} AND nzf_Typ IN (19, 20)", "");
+            col = Session.FinManager.OtworzKolekcje($"nzf_Id={nzfId} AND nzf_Typ={nzfTyp}", "");
             return Convert.ToInt32(col.Liczba) > 0;
+        }
+        catch (Exception ex)
+        {
+            throw new SettlementException(SettlementError.ScanFailed,
+                $"Nie mozna odczytac typu wiersza nz__Finanse {nzfId} - przerwano przed zapisem, ponow pozniej.", ex);
         }
         finally
         {

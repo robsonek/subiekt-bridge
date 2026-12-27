@@ -107,7 +107,7 @@ przykłady tylko z fikcyjnymi danymi (NIP `1111111111`, EAN-y `5901...`), ZERO d
 | `GET /api/v1/bank-operations` | Operacje bankowe BP/BW z wyciągu |
 | `GET /api/v1/bank-transactions` | Surowy passthrough `hb_Transakcja` (read-only SQL) |
 | `POST /api/v1/bank-transactions/{hb_id}/book` | Księgowanie przelewu (wariant B; `Bridge:EnableHbBooking=false` → 501) |
-| `POST` / `GET /api/v1/invoices/{id}/settlements` | Rozlicz FS/FZ z operacją bankową / stan rozliczenia |
+| `POST` / `GET /api/v1/invoices/{id}/settlements` | Rozlicz FS/RS (wpłata BP) albo FZ/KFS (wypłata BW) z operacją bankową / stan rozliczenia (RS i KFS od v0.25.0; reguły: `SettlementRules`) |
 | `DELETE /api/v1/invoices/{id}/settlements/{rozliczenie_id}` | Cofnij rozliczenie |
 | `POST /api/v1/admin/query` | Read-only SQL (whitelist SELECT/WITH) |
 | `GET /api/v1/admin/logs?tail=N&grep=substr` | Tail najnowszego pliku logu (domyślnie 100, max 5000 linii; `grep` = substring, case-insensitive) — zdalna weryfikacja bez RDP |

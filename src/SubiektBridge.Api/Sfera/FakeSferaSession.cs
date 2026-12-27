@@ -502,12 +502,15 @@ public sealed class FakeSferaSession : ISferaSession
     // Sentinele documentSubiektId (deterministyczne mapowanie błędów dla testów controllera):
     //   < 0              -> dokument nie istnieje (POST/DELETE: DocumentNotFound; GET: null)
     //   >= 3_000_000     -> dokument bez rozrachunku (PZ magazynowy) -> NoRozrachunek
-    //   2_000_000..2_999_999 -> typ nieobsługiwany (np. korekta KFS/KFZ) -> UnsupportedDocumentType
+    //   2_900_000..2_999_999 -> typ nieobsługiwany (np. KFZ) -> UnsupportedDocumentType
+    //   2_000_000..2_899_999 -> KFS (jak id z CreateCorrectionAsync), 60_010..60_014 -> FZ z /open-payables: tylko wypłata BW
+    //   pozostałe obsługiwane id -> FS: tylko wpłata BP
     //   == 1_900_001     -> rozrachunek już rozliczony (Remaining=0) -> AlreadySettled (w zakresie FS, <2M)
     //   == 1_900_002     -> DuplicateSettlement z existing_rozliczenie_id = null (numer nieodczytany, W5)
     // Sentinele bank_operation_subiekt_id:
     //   < 0  -> BankOperationNotFound
     //   == 0 -> BankOperationExhausted
+    //   8_000_000..8_999_999 oraz 88_001 (z /bank-transactions) -> wypłata BW; pozostałe = wpłata BP
     // SWIADOME ograniczenia: nie symuluje walut (zawsze PLN), metody kasowej, guardu kontrahenta BP.
 
     private static long _settlementCounter = 0;
@@ -558,12 +561,16 @@ public sealed class FakeSferaSession : ISferaSession
 
         if (IsMissingDocument(documentSubiektId)) throw new SettlementException(SettlementError.DocumentNotFound, $"Dokument {documentSubiektId} nie istnieje");
         if (documentSubiektId >= 3_000_000) throw new SettlementException(SettlementError.NoRozrachunek, "Dokument bez rozrachunku (PZ magazynowy)");
-        if (documentSubiektId is >= 2_000_000 and < 3_000_000) throw new SettlementException(SettlementError.UnsupportedDocumentType, "Typ nieobslugiwany (np. korekta)");
+        if (documentSubiektId is >= 2_900_000 and < 3_000_000) throw new SettlementException(SettlementError.UnsupportedDocumentType, "Typ nieobslugiwany (np. KFZ)");
         // 1_900_002: duplikat wykryty po SplataId, ale RozliczenieId linii nieodczytany -> existing_rozliczenie_id = null (W5).
         if (documentSubiektId == 1_900_002) throw new DuplicateSettlementException(null, documentSubiektId, request.BankOperationSubiektId);
         if (request.BankOperationSubiektId < 0) throw new SettlementException(SettlementError.BankOperationNotFound, $"Operacja bankowa {request.BankOperationSubiektId} nie istnieje");
         // Parytet z Real (guard nzf_Typ IN (19,20)): id >= 9_000_000 = wiersz nz__Finanse, ktory nie jest BP/BW.
         if (request.BankOperationSubiektId >= 9_000_000) throw new SettlementException(SettlementError.UnsupportedBankOperationType, $"nz__Finanse {request.BankOperationSubiektId} nie jest operacja bankowa BP/BW");
+        // Parytet z Real (SettlementRules): kierunek operacji musi wynikac z typu dokumentu.
+        long fakeDocType = documentSubiektId switch { >= 2_000_000 => 6, >= 60_010 and <= 60_014 => 1, _ => 2 };
+        int fakeBankOpType = request.BankOperationSubiektId is 88_001 or (>= 8_000_000 and < 9_000_000) ? 20 : 19;
+        if (fakeBankOpType != SettlementRules.BankOperationTypeFor(fakeDocType)) throw new SettlementException(SettlementError.UnsupportedBankOperationType, $"Operacja bankowa {request.BankOperationSubiektId} ma kierunek niezgodny z dokumentem");
 
         var r = _settlements.GetOrAdd(documentSubiektId, id => new FakeRozrachunek
         {

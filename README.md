@@ -34,7 +34,7 @@ REST API (główne endpointy + escape hatch):
 | `GET /api/v1/bank-operations?from&to&direction&unsettled_only` | Lista operacji bankowych (BP/BW) z wyciągu |
 | `GET /api/v1/bank-transactions?direction&unbooked_only&from&to` | Surowy passthrough przelewów z wyciągu (read-only); matching robi konsument |
 | `POST /api/v1/bank-transactions/{hb_id}/book` | Zaksięguj przelew z wyciągu na operację bankową (z `Idempotency-Key`; wyłączalne `Bridge:EnableHbBooking=false` → 501) |
-| `POST /api/v1/invoices/{id}/settlements` | Rozlicz fakturę (FS/FZ) z przelewem z wyciągu (z `Idempotency-Key`) |
+| `POST /api/v1/invoices/{id}/settlements` | Rozlicz dokument (FS/RS/FZ/KFS) z przelewem z wyciągu (z `Idempotency-Key`) |
 | `GET /api/v1/invoices/{id}/settlements` | Stan rozliczenia faktury |
 | `DELETE /api/v1/invoices/{id}/settlements/{rozliczenie_id}` | Cofnij rozliczenie |
 | `GET /api/v1/products?ean=...` | Sprawdź czy towar istnieje w Subiekcie |

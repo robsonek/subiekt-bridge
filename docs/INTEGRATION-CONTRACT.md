@@ -27,7 +27,7 @@
 | Szczegóły PZ: pozycje, powiązania (FZ/KFS), edytowalność, `revision` (od v0.21.0) | `GET /api/v1/receipts/{id}` | — |
 | Dopisz numer dokumentu dostawcy do istniejącego PZ (`original_number`, od v0.21.0) | `PATCH /api/v1/receipts/{id}` | ✅ |
 | Wystaw przesunięcie międzymagazynowe (MM) | `POST /api/v1/transfers` | ✅ |
-| Rozlicz fakturę z przelewem z wyciągu (**FS i FZ**, nie korekty) | `POST /api/v1/invoices/{id}/settlements` | ✅ |
+| Rozlicz dokument z przelewem z wyciągu (**FS, RS, FZ, KFS**; od v0.25.0 także RS i KFS) | `POST /api/v1/invoices/{id}/settlements` | ✅ |
 | Stan rozliczenia faktury | `GET /api/v1/invoices/{id}/settlements` | — |
 | Cofnij rozliczenie | `DELETE /api/v1/invoices/{id}/settlements/{rozliczenie_id}` | — (idempotentny) |
 | Wyślij e-Fakturę do KSeF (**FS i KFS**) | `POST /api/v1/invoices/{id}/ksef` | — (naturalnie idempotentny, §3.12) |
@@ -35,7 +35,7 @@
 | Lista operacji bankowych z wyciągu | `GET /api/v1/bank-operations?from&to&direction&unsettled_only&limit` | — |
 | Surowe przelewy z wyciągu (do dopasowania po Twojej stronie) | `GET /api/v1/bank-transactions?direction&unbooked_only&from&to&limit` | — |
 | Otwarte należności (kandydaci do dopasowania z przelewem) | `GET /api/v1/invoices/open-receivables?min_amount&max_amount&currency&contractor_id&from&to&search&limit` | — |
-| Otwarte zobowiązania (kandydaci do dopasowania z wypłatą, FZ) | `GET /api/v1/invoices/open-payables?min_amount&max_amount&currency&contractor_id&from&to&search&limit` | — |
+| Otwarte zobowiązania (kandydaci do dopasowania z wypłatą, FZ i KFS) | `GET /api/v1/invoices/open-payables?min_amount&max_amount&currency&contractor_id&from&to&search&limit` | — |
 | Sprawdź towar po EAN | `GET /api/v1/products?ean=` | — |
 | Sprawdź kontrahenta po NIP | `GET /api/v1/contractors?nip=` | — |
 | Lista FS/KFS (z `revision` od v0.21.2) | `GET /api/v1/invoices?from&to&type&notes_contains&nip&limit` | — |
@@ -374,13 +374,13 @@ dokument w Subiekcie (np. nazwę pozycji albo formę płatności — zmiany, kt�
 - Zmiana algorytmu = nowy prefiks (`f2:`) = jednorazowo inna rewizja wszystkich dokumentów (ogłoszone w §9).
 `GET /api/v1/receipts/{id}` od v0.21.0 zwraca rozszerzony `ReceiptDetailDto` (§3.6b) — dotychczasowe pola bez zmian.
 
-### 3.9 Rozliczenia — spinanie faktur z przelewami z wyciągu (**FS i FZ**)
+### 3.9 Rozliczenia — spinanie dokumentów z przelewami z wyciągu (**FS, RS, FZ, KFS**)
 
 Zakłada, że wyciąg jest **już zaimportowany do Subiekta** (operacje bankowe BP/BW istnieją).
 Most spina istniejącą operację bankową z rozrachunkiem faktury — nie tworzy operacji ani nie zaciąga z banku.
-Obsługiwane: FS (sprzedaż, wpłata BP) i FZ (zakup, wypłata BW). Korekty (KFS/KFZ) → `422 UNSUPPORTED_DOCUMENT_TYPE`.
+Obsługiwane: **FS i RS** (faktura / rachunek sprzedaży) z **wpłatą BP** oraz **FZ i KFS** (faktura zakupu / korekta sprzedaży, czyli zwrot) z **wypłatą BW**. Operacja w przeciwnym kierunku → `422 UNSUPPORTED_BANK_OPERATION_TYPE`. Korekty zakupu (KFZ) i inne typy → `422 UNSUPPORTED_DOCUMENT_TYPE`. RS i KFS od v0.25.0.
 
-**`POST /api/v1/invoices/{id}/settlements`** (wymaga `Idempotency-Key`). `{id}` = bridge id **FS lub FZ**.
+**`POST /api/v1/invoices/{id}/settlements`** (wymaga `Idempotency-Key`). `{id}` = bridge id **FS, RS, FZ albo KFS**.
 ```jsonc
 {
   "bank_operation_subiekt_id": 277,    // nzf_Id operacji bankowej (z GET /bank-operations)
@@ -389,7 +389,7 @@ Obsługiwane: FS (sprzedaż, wpłata BP) i FZ (zakup, wypłata BW). Korekty (KFS
 }
 ```
 > Most sam wybiera właściwy rozrachunek dokumentu po **otwartej kwocie** i **kontrahencie operacji bankowej**
-> (FS marketplace ma dwa rozrachunki: wyzerowany na kupującym + otwarty na płatniku/Allegro Pay). Dlatego
+> (FS marketplace i jej KFS mają dwa rozrachunki: wyzerowany na kupującym + otwarty na płatniku/Allegro Pay). Dlatego
 > `bank_operation_subiekt_id` musi wskazywać przelew **tego samego kontrahenta** co otwarty rozrachunek — inaczej
 > `422 BANK_OPERATION_CONTRACTOR_MISMATCH`.
 Response `201`:
@@ -515,11 +515,11 @@ przelewu), dopasuj kandydata po swojej stronie, a potem `POST /invoices/{id}/set
 > - **Tylko PLN.** `remaining` to zawsze kwota w PLN. Most nie zwraca należności walutowych (`currency`≠PLN → `422 UNSUPPORTED_CURRENCY`) — i tak nie dałoby się ich rozliczyć przez `/settlements`.
 > - **Wydajność = wąskie okno.** Filtr (kwota + waluta + `contractor_id` + `from`/`to`) działa **po stronie bazy** — most nie przegląda całej kartoteki rozrachunków. Zwraca do `limit` **najnowszych** dopasowań. Podawaj **okno kwoty** i **`from`/`to`** wokół daty przelewu (faktura jest wystawiana przed wpłatą) — szybciej i trafniej. Jeśli dopasowań w oknie jest więcej niż `limit`, dostajesz `limit` najnowszych; zawęź okno albo podaj `contractor_id`.
 > - **`search` po nazwie/NIP = szybko (baza), po numerze = skan.** Szukanie po **nazwie kontrahenta lub NIP** jest rozwiązywane po stronie bazy (SQL `LIKE` → lista kontrahentów → zawężenie zapytania), więc jest tanie nawet bez okna kwoty. Szukanie po **numerze FV** wymaga skanu (numer to atrybut COM, nie kolumna) — zawężaj wtedy **`from`** (np. ostatnie miesiące). Skan po numerze jest **ograniczony do najnowszych ~1000 rozrachunków** w oknie filtra; gdy szukana FV jest starsza i nie zawęzisz `from`, może nie trafić do wyniku — podaj `from` wokół spodziewanej daty.
-> - **Nie wszystkie zwrócone pozycje są rozliczalne.** Filtr to „otwarte rozrachunki sprzedaży" (`nzf_Typ=39`) — mogą tu trafić też **korekty (`doc_type` np. `KFS`)**, których `POST /settlements` **nie rozliczy** (`422 UNSUPPORTED_DOCUMENT_TYPE`). Dopasowuj i rozliczaj **tylko `doc_type` faktur sprzedaży** (zwykle `FS`; w niektórych bazach prefiks bywa inny, np. `FH`) — etykietę `doc_type` interpretujesz po swojej stronie.
+> - **Nie wszystkie zwrócone pozycje są rozliczalne.** Filtr to „otwarte rozrachunki sprzedaży" (`nzf_Typ=39`) — mogą tu trafić też **korekty zakupu (KFZ)**, których `POST /settlements` **nie rozliczy** (`422 UNSUPPORTED_DOCUMENT_TYPE`). Dopasowuj i rozliczaj **tylko `doc_type` dokumentów sprzedaży** (zwykle `FS` i `RS`; w niektórych bazach prefiks bywa inny, np. `FH`) — etykietę `doc_type` interpretujesz po swojej stronie.
 
 **`GET /api/v1/invoices/open-payables`** — lustro `open-receivables` dla **zobowiązań**
-(rozrachunki zakupu `nzf_Typ=40`, FZ). Te same parametry i kształt odpowiedzi
-(`doc_type` = `FZ`). PLN-only. Kandydaci do dopasowania z WYPŁATĄ (przelew `direction=out`).
+(rozrachunki `nzf_Typ=40`: FZ, a także KFS, czyli zwroty dla kupujących). Te same parametry i kształt odpowiedzi
+(`doc_type` = etykieta z numeru, np. `FZ`, `KFS`). PLN-only. Kandydaci do dopasowania z WYPŁATĄ (przelew `direction=out`).
 
 ---
 
@@ -633,10 +633,10 @@ Format błędu: `{ "code", "message", "details"?, "retry_after_seconds"? }`. Reg
 | 500 | `HB_BOOKING_FAILED` | (book) **wyłącznie** gdy nic nie zapisano albo operacja została czysto cofnięta (odrzucenie przez Sferę przed/na zapisie, nieudany link z udanym rollbackiem) — **bezpieczny retry** tym samym kluczem |
 | 500 | `HB_BOOKING_ORPHAN` | (book) stan niespójny: operacja powstała (lub mogła powstać) bez linku — **NIE retry** (drugi BP), zgłoś do ręcznego usunięcia w Subiekcie; `details.bank_operation_subiekt_id` (`int \| null`, `null` = wyjątek z/po zapisie, id nieodczytane) + `details.hb_id` |
 | 422 | `INVALID_BRIDGE_ID` | `{id}` nie w formacie `sub_<n>` albo `n` poza zakresem `1 ≤ n ≤ 2147483647` (od v0.21.0 na wszystkich endpointach z `{id}`; identyfikatory Subiekta są 32-bitowe — wcześniej takie id dawały `404` albo błąd Subiekta) |
-| 422 | `SETTLEMENT_NOT_SUPPORTED` | dokument bez rozrachunku (goły PZ/MM) lub rozrachunek na centrum kart/rat — nie retry |
-| 422 | `UNSUPPORTED_DOCUMENT_TYPE` | settlements obsługują tylko FS/FZ; korekty (KFS/KFZ) i inne typy odrzucane; PATCH `/receipts/{id}` na dokumencie, który nie jest PZ (`details.document_type`) — nie retry |
+| 422 | `SETTLEMENT_NOT_SUPPORTED` | dokument bez rozrachunku (goły PZ/MM), rozrachunek na centrum kart/rat albo typ rozrachunku niezgodny z kierunkiem dokumentu — nie retry |
+| 422 | `UNSUPPORTED_DOCUMENT_TYPE` | settlements obsługują FS, RS, FZ i KFS; korekty zakupu (KFZ) i inne typy odrzucane; PATCH `/receipts/{id}` na dokumencie, który nie jest PZ (`details.document_type`) — nie retry |
 | 422 | `ALREADY_SETTLED` | rozrachunek już rozliczony (np. faktura gotówkowa) — nie retry. Retry **tego samego** przelewu po pełnym rozliczeniu daje `409 DUPLICATE_SETTLEMENT` (auto-recovery), nie 422 |
-| 422 | `UNSUPPORTED_BANK_OPERATION_TYPE` | `bank_operation_subiekt_id` nie wskazuje operacji bankowej BP/BW (np. podano `hb_id` zamiast `bank_operation_subiekt_id`, albo id KP/KW) — popraw id |
+| 422 | `UNSUPPORTED_BANK_OPERATION_TYPE` | `bank_operation_subiekt_id` nie wskazuje operacji bankowej BP/BW (np. podano `hb_id` zamiast `bank_operation_subiekt_id`, albo id KP/KW), albo wskazuje operację w złym kierunku (od v0.25.0: FS/RS wymagają wpłaty BP, FZ/KFS wypłaty BW) — popraw id |
 | 422 | `INVALID_HB_AMOUNT` | (book) linia wyciągu ma pustą/zerową kwotę w Subiekcie — nie księguj |
 | 422 | `INVALID_AMOUNT` / `AMOUNT_EXCEEDS_REMAINING` | `amount` ≤ 0 lub > pozostało do zapłaty |
 | 422 | `BANK_OPERATION_NOT_FOUND` / `BANK_OPERATION_EXHAUSTED` / `BANK_OPERATION_CONTRACTOR_MISMATCH` | zła/skonsumowana operacja bankowa lub inny kontrahent niż rozrachunek |
@@ -768,8 +768,10 @@ co psuje raportowanie. Dla KFS, jeśli zależy Ci na konkretnej formie zwrotu, p
 zostaw `null` (domyślny) albo dogadaj mapowanie magazynów z administratorem Subiekta.
 
 ### 7.6 Rozliczenia (settlements)
-- **FS i FZ** obsługiwane (`SuDokument.Typ` 2/1). Korekty (KFS/KFZ) → `422 UNSUPPORTED_DOCUMENT_TYPE`
-  (mają dwa rozrachunki z różnymi kontrahentami — niejednoznaczne).
+- **FS, RS, FZ i KFS** obsługiwane (`SuDokument.Typ` 2/4/1/6). Korekty zakupu (KFZ) i inne → `422 UNSUPPORTED_DOCUMENT_TYPE`.
+- **Kierunek wynika z dokumentu:** FS/RS tylko z wpłatą (BP), FZ/KFS tylko z wypłatą (BW) → inaczej `422 UNSUPPORTED_BANK_OPERATION_TYPE`.
+- **KFS** faktury marketplace jest otwarta na **płatniku**, nie na kupującym: wypłatę zaksięguj na płatnika. Zwrot niższy niż korekta
+  rozlicza ją częściowo.
 - **Tylko płatność odroczona** (przelew/kredyt kupiecki). FS gotówkowa/kartowa/ratalna →
   `422 ALREADY_SETTLED` (rozrachunek auto-rozliczony) lub `BANK_OPERATION_CONTRACTOR_MISMATCH`
   (płatność kartą/ratami: rozrachunek na centrum autoryzacji, nie na kontrahencie przelewu).
@@ -810,6 +812,12 @@ zostaw `null` (domyślny) albo dogadaj mapowanie magazynów z administratorem Su
 
 Tylko zmiany widoczne dla klienta (nowe pola, kody, zmienione zachowanie). Pełne opisy wydań: GitHub Releases.
 Kody 4xx/5xx obsługujesz wg §4 — nowe kody wpadają w te same reguły (4xx = nie retry, 5xx = retry tylko z listy retry).
+
+### v0.25.0 (rozliczanie rachunków sprzedaży RS i korekt sprzedaży KFS)
+- **`POST /invoices/{id}/settlements` przyjmuje RS i KFS** (dotąd `422 UNSUPPORTED_DOCUMENT_TYPE`): RS z wpłatą BP, KFS z wypłatą BW.
+  Żądanie i odpowiedź bez zmian. KFZ nadal `422 UNSUPPORTED_DOCUMENT_TYPE`.
+- **Kierunek operacji jest sprawdzany dla każdego typu dokumentu:** np. wypłata wskazana do FS → `422 UNSUPPORTED_BANK_OPERATION_TYPE`,
+  nic nie zapisano. Dotąd most sprawdzał tylko, czy to operacja bankowa.
 
 ### v0.24.0 (2026-11-11 — `/health` nie czeka na zajęty Subiekt, przerwanie pozostałych list, jedna aktualizacja naraz, spójne pola kontrahenta)
 - **`GET /health`: nowy stan `status: "busy"` / `sfera_session: "busy"` z kodem `200`** i nowe pole `busy_for_seconds`

@@ -10,17 +10,17 @@ public enum SettlementError
     DocumentNotFound,
     /// <summary>Dokument istnieje, ale nie ma rozrachunku (goły PZ/MM) -> 422 SETTLEMENT_NOT_SUPPORTED.</summary>
     NoRozrachunek,
-    /// <summary>Rozrachunek nie na kontrahencie dokumentu (karta/raty -> centrum) -> 422 SETTLEMENT_NOT_SUPPORTED.</summary>
+    /// <summary>Rozrachunek nie na kontrahencie dokumentu (karta/raty -> centrum) albo jego nzf_Typ niezgodny z kierunkiem dokumentu -> 422 SETTLEMENT_NOT_SUPPORTED.</summary>
     SettlementNotSupported,
     /// <summary>Rozrachunek już rozliczony (WartoscBiezaca&lt;=0, np. gotówka auto) -> 422 ALREADY_SETTLED.</summary>
     AlreadySettled,
-    /// <summary>MVP obsługuje tylko FS; FZ/inne -> 422 UNSUPPORTED_DOCUMENT_TYPE.</summary>
+    /// <summary>Typ spoza SettlementRules (FZ, FS, RS, KFS), np. KFZ -> 422 UNSUPPORTED_DOCUMENT_TYPE.</summary>
     UnsupportedDocumentType,
     /// <summary>Operacja bankowa nie istnieje w nz__Finanse -> 422 BANK_OPERATION_NOT_FOUND.</summary>
     BankOperationNotFound,
     /// <summary>Operacja bankowa skonsumowana (dostępne saldo &lt; amount) -> 422 BANK_OPERATION_EXHAUSTED.</summary>
     BankOperationExhausted,
-    /// <summary>bank_operation_subiekt_id wskazuje wiersz nz__Finanse, który nie jest BP/BW (KP/KW, spłata, rozrachunek) -> 422 UNSUPPORTED_BANK_OPERATION_TYPE.</summary>
+    /// <summary>bank_operation_subiekt_id wskazuje wiersz nz__Finanse, który nie jest BP/BW (KP/KW, spłata, rozrachunek), albo operację w złym kierunku (FS/RS = BP, FZ/KFS = BW) -> 422 UNSUPPORTED_BANK_OPERATION_TYPE.</summary>
     UnsupportedBankOperationType,
     /// <summary>Kontrahent operacji bankowej != kontrahent rozrachunku -> 422 BANK_OPERATION_CONTRACTOR_MISMATCH.</summary>
     BankOperationContractorMismatch,
