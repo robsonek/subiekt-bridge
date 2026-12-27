@@ -97,7 +97,7 @@ public interface ISferaSession : IAsyncDisposable
 
     /// <summary>
     /// Rozlicz rozrachunek dokumentu {documentSubiektId} z istniejącą operacją bankową
-    /// (zaimportowanym z wyciągu przelewem). MVP: tylko FS (należność, wpłata BP).
+    /// (zaimportowanym z wyciągu przelewem). FS/RS z wpłatą BP, FZ/KFS z wypłatą BW (<see cref="SettlementRules"/>).
     /// Rzuca <see cref="SettlementException"/> (mapowane na 4xx/5xx) lub
     /// <see cref="DuplicateSettlementException"/> (409) gdy operacja już rozliczona z tym rozrachunkiem.
     /// </summary>

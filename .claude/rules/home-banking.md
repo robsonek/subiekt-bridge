@@ -91,8 +91,8 @@ dopasowania z wpłatą), Laravel matchuje. `open-payables` = lustro dla zakupu (
   `nzf_WartoscPierwotna`=pierwotna, `nzf_NumerPelny`=pełny numer (REALNA kolumna, nie atrybut COM jak `dok_NumerPelny`!),
   `nzf_IdObiektu`=kontrahent, `nzf_IdWaluty`=waluta.
 - **Tylko PLN** (controller odrzuca `currency≠PLN` → 422; `nzf_Wartosc` jest w PLN, wiersz walutowy byłby
-  mislabel + nierozliczalny). `nzf_Typ=39` obejmuje też korekty (`doc_type` np. KFS) nierozliczalne przez
-  `/settlements` — klient filtruje po `doc_type` (NIE w moście: prefiks bywa „FH", głupi most jak `/invoices`).
+  mislabel + nierozliczalny). `nzf_Typ=39` obejmuje też korekty zakupu (KFZ) nierozliczalne przez
+  `/settlements` (KFS to `nzf_Typ=40`, rozliczalne od v0.25.0) — klient filtruje po `doc_type` (NIE w moście: prefiks bywa „FH", głupi most jak `/invoices`).
 - **`search` (v0.14.0)** = fraza case-insensitive z **precedencją scope kontrahenta nad numerem**: SQL `LIKE`
   po `adr_Nazwa`/`adr_NIP` (`adr__Ewid`, TypAdresu=1) → `kh_Id` → zawężenie `OtworzKolekcje` przez
   `nzf_IdObiektu IN (...)`; gdy fraza NIE pasuje do żadnego kontrahenta (= numer FV) → pełny skan z tanim

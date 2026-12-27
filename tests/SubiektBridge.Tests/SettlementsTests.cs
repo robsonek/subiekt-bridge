@@ -119,11 +119,96 @@ public class SettlementsTests
     [Fact]
     public async Task CreateSettlement_UnsupportedDocType_ThrowsUnsupportedType()
     {
-        // Typ nieobsługiwany (np. korekta KFS/KFZ). FS (Typ=2) i FZ (Typ=1) są wspierane.
+        // Typ nieobsługiwany (np. korekta zakupu KFZ). Wspierane: FZ (1), FS (2), RS (4), KFS (6).
         var fake = new FakeSferaSession();
         var ex = await Assert.ThrowsAsync<SettlementException>(
-            () => fake.CreateSettlementAsync(2_000_005, Req(7001, 30m), CancellationToken.None));
+            () => fake.CreateSettlementAsync(2_900_005, Req(7001, 30m), CancellationToken.None));
         Assert.Equal(SettlementError.UnsupportedDocumentType, ex.Reason);
+    }
+
+    [Fact]
+    public async Task CreateSettlement_Kfs_WithOutgoing_Settles()
+    {
+        var fake = new FakeSferaSession();
+        var r = await fake.CreateSettlementAsync(2_000_001, Req(8_000_001, 100m), CancellationToken.None);
+        Assert.True(r.IsFullySettled);
+    }
+
+    [Fact]
+    public async Task CreateSettlement_Kfs_PartialRefund_LeavesRemaining()
+    {
+        var fake = new FakeSferaSession();
+        var r = await fake.CreateSettlementAsync(2_000_002, Req(8_000_002, 60m), CancellationToken.None);
+        Assert.Equal(40m, r.RemainingAfter);
+        Assert.False(r.IsFullySettled);
+    }
+
+    [Theory]
+    [InlineData(2_000_003L, 7001L)]      // KFS z wpłatą BP
+    [InlineData(1_000_050L, 8_000_003L)] // FS z wypłatą BW
+    public async Task CreateSettlement_WrongDirection_IsRejected_AndSavesNothing(long documentId, long bankOp)
+    {
+        var fake = new FakeSferaSession();
+        var ex = await Assert.ThrowsAsync<SettlementException>(
+            () => fake.CreateSettlementAsync(documentId, Req(bankOp, 30m), CancellationToken.None));
+        Assert.Equal(SettlementError.UnsupportedBankOperationType, ex.Reason);
+
+        var state = await fake.GetSettlementsAsync(documentId, CancellationToken.None);
+        Assert.Empty(state!.Settlements);
+    }
+
+    [Theory]
+    [InlineData(60_010L, 88_001L)]    // FZ z /open-payables + BW z /bank-transactions
+    [InlineData(2_000_006L, 88_001L)] // KFS + ta sama BW
+    public async Task CreateSettlement_IdsFromFakeListings_KeepDirection(long documentId, long outgoingOp)
+    {
+        var fake = new FakeSferaSession();
+        await Assert.ThrowsAsync<SettlementException>(
+            () => fake.CreateSettlementAsync(documentId, Req(70_001, 30m), CancellationToken.None)); // BP z /bank-operations
+        var r = await fake.CreateSettlementAsync(documentId, Req(outgoingOp, 30m), CancellationToken.None);
+        Assert.Equal(70m, r.RemainingAfter);
+    }
+
+    [Theory]
+    [InlineData(12_001L, 60_011L, 1_000_060L)] // wypłata z /bank-transactions: rozlicza FZ, nie FS
+    [InlineData(12_001L, 2_000_008L, 1_000_061L)] // ta sama wypłata: rozlicza KFS, nie FS
+    [InlineData(13_127L, 1_000_062L, 60_012L)] // wpłata: rozlicza FS, nie FZ
+    public async Task BookThenSettle_KeepsDirectionOfTransaction(long hbId, long matchingDocument, long oppositeDocument)
+    {
+        FakeSferaSession.ResetBankBookingForTests();
+        var fake = new FakeSferaSession();
+        var booked = await fake.BookBankTransactionAsync(hbId, null, CancellationToken.None);
+        long op = booked.BankOperationSubiektId!.Value;
+
+        var ex = await Assert.ThrowsAsync<SettlementException>(
+            () => fake.CreateSettlementAsync(oppositeDocument, Req(op, 30m), CancellationToken.None));
+        Assert.Equal(SettlementError.UnsupportedBankOperationType, ex.Reason);
+
+        var r = await fake.CreateSettlementAsync(matchingDocument, Req(op, 30m), CancellationToken.None);
+        Assert.Equal(70m, r.RemainingAfter);
+    }
+
+    [Fact]
+    public async Task Kfs_GetAndDelete_RestoreRemaining()
+    {
+        var fake = new FakeSferaSession();
+        var r = await fake.CreateSettlementAsync(2_000_007, Req(8_000_007, 100m), CancellationToken.None);
+        await fake.DeleteSettlementAsync(2_000_007, r.RozliczenieId, CancellationToken.None);
+        var state = await fake.GetSettlementsAsync(2_000_007, CancellationToken.None);
+        Assert.Equal(100m, state!.RemainingAmount);
+        Assert.Empty(state.Settlements);
+    }
+
+    [Fact]
+    public async Task Controller_Kfs_FullSettlement_RetryWithNewKey_Returns409()
+    {
+        var controller = NewSettlementsController(new FakeSferaSession());
+        var first = Unwrap((await controller.Create("sub_2000004", Req(8_000_004, 100m), "kfs-k1", CancellationToken.None)).Result);
+        var second = Unwrap((await controller.Create("sub_2000004", Req(8_000_004, 100m), "kfs-k2", CancellationToken.None)).Result);
+
+        Assert.Equal(201, first.status);
+        Assert.Equal(409, second.status);
+        Assert.Equal("DUPLICATE_SETTLEMENT", Assert.IsType<ErrorResponseDto>(second.value).Code);
     }
 
     [Fact]

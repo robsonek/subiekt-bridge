@@ -5,8 +5,8 @@ namespace SubiektBridge.Api.Models;
 // ----------------------------- Settlement (rozliczenie rozrachunku) -----------------------------
 
 /// <summary>
-/// Request rozliczenia: spina ISTNIEJĄCĄ operację bankową (zaimportowany z wyciągu przelew BP)
-/// z rozrachunkiem dokumentu {id}. MVP: tylko FS (należność, wpłata BP).
+/// Request rozliczenia: spina ISTNIEJĄCĄ operację bankową (zaimportowany z wyciągu przelew)
+/// z rozrachunkiem dokumentu {id}. FS/RS z wpłatą BP, FZ/KFS z wypłatą BW.
 /// </summary>
 public sealed record SettlementCreateRequestDto(
     // nzf_Id zaimportowanej operacji bankowej w nz__Finanse (klient bierze je z GET /bank-operations
