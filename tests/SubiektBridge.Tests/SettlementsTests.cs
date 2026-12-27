@@ -169,6 +169,25 @@ public class SettlementsTests
         Assert.Equal(70m, r.RemainingAfter);
     }
 
+    [Theory]
+    [InlineData(12_001L, 60_011L, 1_000_060L)] // wypłata z /bank-transactions: rozlicza FZ, nie FS
+    [InlineData(12_001L, 2_000_008L, 1_000_061L)] // ta sama wypłata: rozlicza KFS, nie FS
+    [InlineData(13_127L, 1_000_062L, 60_012L)] // wpłata: rozlicza FS, nie FZ
+    public async Task BookThenSettle_KeepsDirectionOfTransaction(long hbId, long matchingDocument, long oppositeDocument)
+    {
+        FakeSferaSession.ResetBankBookingForTests();
+        var fake = new FakeSferaSession();
+        var booked = await fake.BookBankTransactionAsync(hbId, null, CancellationToken.None);
+        long op = booked.BankOperationSubiektId!.Value;
+
+        var ex = await Assert.ThrowsAsync<SettlementException>(
+            () => fake.CreateSettlementAsync(oppositeDocument, Req(op, 30m), CancellationToken.None));
+        Assert.Equal(SettlementError.UnsupportedBankOperationType, ex.Reason);
+
+        var r = await fake.CreateSettlementAsync(matchingDocument, Req(op, 30m), CancellationToken.None);
+        Assert.Equal(70m, r.RemainingAfter);
+    }
+
     [Fact]
     public async Task Kfs_GetAndDelete_RestoreRemaining()
     {

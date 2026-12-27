@@ -510,8 +510,13 @@ public sealed class FakeSferaSession : ISferaSession
     // Sentinele bank_operation_subiekt_id:
     //   < 0  -> BankOperationNotFound
     //   == 0 -> BankOperationExhausted
-    //   8_000_000..8_999_999 oraz 88_001 (z /bank-transactions) -> wypłata BW; pozostałe = wpłata BP
+    //   8_000_000..8_999_999, 88_001 (z /bank-transactions) i operacja z /book dla FakeOutgoingHbId -> wypłata BW; pozostałe = wpłata BP
     // SWIADOME ograniczenia: nie symuluje walut (zawsze PLN), metody kasowej, guardu kontrahenta BP.
+
+    /// <summary>Jedyna wypłata (direction "out") w QueryBankTransactionsAsync.</summary>
+    private const long FakeOutgoingHbId = 12_001;
+    /// <summary>Id operacji z BookBankTransactionAsync = offset + hb_id.</summary>
+    private const long FakeBookedOperationOffset = 90_000;
 
     private static long _settlementCounter = 0;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<long, FakeRozrachunek> _settlements = new();
@@ -569,7 +574,7 @@ public sealed class FakeSferaSession : ISferaSession
         if (request.BankOperationSubiektId >= 9_000_000) throw new SettlementException(SettlementError.UnsupportedBankOperationType, $"nz__Finanse {request.BankOperationSubiektId} nie jest operacja bankowa BP/BW");
         // Parytet z Real (SettlementRules): kierunek operacji musi wynikac z typu dokumentu.
         long fakeDocType = documentSubiektId switch { >= 2_000_000 => 6, >= 60_010 and <= 60_014 => 1, _ => 2 };
-        int fakeBankOpType = request.BankOperationSubiektId is 88_001 or (>= 8_000_000 and < 9_000_000) ? 20 : 19;
+        int fakeBankOpType = request.BankOperationSubiektId is 88_001 or FakeBookedOperationOffset + FakeOutgoingHbId or (>= 8_000_000 and < 9_000_000) ? 20 : 19;
         if (fakeBankOpType != SettlementRules.BankOperationTypeFor(fakeDocType)) throw new SettlementException(SettlementError.UnsupportedBankOperationType, $"Operacja bankowa {request.BankOperationSubiektId} ma kierunek niezgodny z dokumentem");
 
         var r = _settlements.GetOrAdd(documentSubiektId, id => new FakeRozrachunek
@@ -691,7 +696,7 @@ public sealed class FakeSferaSession : ISferaSession
         {
             new BankTransactionDto(13109, "2026-06-12", 371.12m, "in", "Google Commerce Limited", "PL61109010140000071219812874", "PRZELEW - payout", null, false, null, 49, "PL49 1870 0000 0000 0000 0000 0049"),
             new BankTransactionDto(13127, "2026-06-11", 1230.00m, "in", "Jan Testowy", "PL22222222222222222222222222", "PRZELEW - zaplata", null, false, null, 1, "PL08 1140 0000 0000 0000 0000 8831"),
-            new BankTransactionDto(12001, "2026-06-01", 500.00m, "out", "Dostawca XYZ", "PL11111111111111111111111111", "PRZELEW wychodzacy", null, true, 88001, 49, "PL49 1870 0000 0000 0000 0000 0049"),
+            new BankTransactionDto(FakeOutgoingHbId, "2026-06-01", 500.00m, "out", "Dostawca XYZ", "PL11111111111111111111111111", "PRZELEW wychodzacy", null, true, 88001, 49, "PL49 1870 0000 0000 0000 0000 0049"),
             // Bez linku, ale POMINIETA przez operatora (hb_Status=3) - NIE jest "do zaksiegowania".
             new BankTransactionDto(13200, "2026-06-10", 12.00m, "in", "Oplata bankowa", null, "PROWIZJA", null, false, null, 49, "PL49 1870 0000 0000 0000 0000 0049", HbStatus: 3),
         };
@@ -717,7 +722,7 @@ public sealed class FakeSferaSession : ISferaSession
         // Sentinele do testu mapowania błędów 500: Internal (BP cofnięty/nie powstał) i Orphan (rollback padł).
         if (hbId == 55_555) throw new BankBookingException(BookError.Internal, "COM/raw UPDATE padl, BP cofniety (fake)");
         // 44_444: link padł, rollback padł -> nzfId ZNANY (details.bank_operation_subiekt_id = 90_000 + hb_id).
-        if (hbId == 44_444) throw new BankBookingException(BookError.Orphan, "ORPHAN - operacja bez linku, rollback padl (fake)", bankOperationSubiektId: 90_000 + hbId);
+        if (hbId == 44_444) throw new BankBookingException(BookError.Orphan, "ORPHAN - operacja bez linku, rollback padl (fake)", bankOperationSubiektId: FakeBookedOperationOffset + hbId);
         // 44_445: wyjątek PO Zapisz (odczyt Identyfikator padł) -> BP mógł powstać, id NIEZNANE (W1: nigdy Internal).
         if (hbId == 44_445) throw new BankBookingException(BookError.Orphan, "ORPHAN - Zapisz przeszlo, id nieodczytane (fake)");
         // Sentinel: hb_Kwota NULL/0 -> InvalidAmount (422 INVALID_HB_AMOUNT).
@@ -729,7 +734,7 @@ public sealed class FakeSferaSession : ISferaSession
         {
             return Task.FromResult(new BookResultDto(existing, hbId, Linked: true, AlreadyBooked: true, "Transakcja juz zaksiegowana"));
         }
-        long opId = 90_000 + hbId;
+        long opId = FakeBookedOperationOffset + hbId;
         _bookedHb[hbId] = opId;
         return Task.FromResult(new BookResultDto(opId, hbId, Linked: true, AlreadyBooked: false, null));
     }
